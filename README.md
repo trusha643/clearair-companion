@@ -89,6 +89,7 @@ Serves the built `dist/` bundle and `/api/*` endpoints on `http://localhost:3001
 4. Add Environment Variable in host dashboard:
    - `GEMINI_API_KEY` = your Google AI Studio Gemini key
    - (Optional) `GEMINI_MODEL` = `gemini-2.5-flash`
+   - (Optional) `AQI_CACHE_TTL_MINUTES` = `10` (server-side AQI cache duration; defaults to `10`)
 5. Verify `/api/health` returns `{"status":"ok","geminiConfigured":true,...}` after deploy.
 
 ### Option B: Vercel (Static Vite + `/api/*` Serverless Functions)

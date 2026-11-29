@@ -1,4 +1,8 @@
-import { getLiveAqi, searchLocations } from './services/aqiService.js';
+import {
+  getAqiServiceStats,
+  getLiveAqi,
+  searchLocations,
+} from './services/aqiService.js';
 import { askClearAirAssistant } from './services/geminiService.js';
 
 /**
@@ -49,6 +53,7 @@ export function handleHealth(_req, res) {
     service: 'clearair-api',
     geminiConfigured: Boolean((process.env.GEMINI_API_KEY || '').trim()),
     aqiProvider: 'Open-Meteo Air Quality (Copernicus CAMS)',
+    aqiCache: getAqiServiceStats(),
     timestamp: new Date().toISOString(),
   });
 }
@@ -60,8 +65,13 @@ export async function handleLocations(req, res) {
     const locations = await searchLocations(q);
     sendJson(res, 200, { status: 'ok', results: locations });
   } catch (error) {
+    if (error.retryAfterSeconds) {
+      res.setHeader('Retry-After', String(error.retryAfterSeconds));
+    }
     sendJson(res, error.statusCode || 502, {
       status: 'error',
+      code: error.code || 'LOCATION_SEARCH_FAILED',
+      retryAfterSeconds: error.retryAfterSeconds || null,
       error: error.message || 'Failed to search locations.',
     });
   }
@@ -82,9 +92,13 @@ export async function handleAqi(req, res) {
     sendJson(res, 200, payload);
   } catch (error) {
     const statusCode = error.statusCode || 502;
+    if (error.retryAfterSeconds) {
+      res.setHeader('Retry-After', String(error.retryAfterSeconds));
+    }
     sendJson(res, statusCode, {
       status: 'error',
       code: error.code || 'AQI_FETCH_FAILED',
+      retryAfterSeconds: error.retryAfterSeconds || null,
       error:
         error.message ||
         'Live air quality data is temporarily unavailable. Switch to Manual Planning Mode to continue.',

@@ -21,6 +21,7 @@ export default function LocationBar({
   loading,
   geoLoading,
   error,
+  retryCountdown = 0,
   suggestions,
   onSelectSuggestion,
   onClearSuggestions,
@@ -103,11 +104,15 @@ export default function LocationBar({
             type="button"
             className="btn-ghost"
             onClick={onRefresh}
-            disabled={loading}
-            title="Refresh air quality readings"
+            disabled={loading || retryCountdown > 0}
+            title={
+              retryCountdown > 0
+                ? `Cooldown active (${retryCountdown}s remaining)`
+                : 'Refresh air quality readings (uses 10-minute server cache)'
+            }
           >
             <RefreshCw size={15} className={loading ? 'spin' : ''} aria-hidden="true" />
-            <span>Refresh</span>
+            <span>{retryCountdown > 0 ? `Wait ${retryCountdown}s` : 'Refresh'}</span>
           </button>
 
           <button
@@ -155,8 +160,13 @@ export default function LocationBar({
             <strong>Unable to load live AQI:</strong> {error}
           </div>
           <div className="alert-actions">
-            <button type="button" className="btn-mini" onClick={onRefresh}>
-              Retry
+            <button
+              type="button"
+              className="btn-mini"
+              onClick={onRefresh}
+              disabled={loading || retryCountdown > 0}
+            >
+              {retryCountdown > 0 ? `Retry in ${retryCountdown}s` : 'Retry'}
             </button>
             {dataMode === 'live' && (
               <button type="button" className="btn-mini ghost" onClick={onToggleMode}>

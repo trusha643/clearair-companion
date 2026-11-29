@@ -5,12 +5,15 @@ import {
   classifyUsAqi,
   extractHourlyInsights,
   getLiveAqi,
+  parseRetryAfterSeconds,
+  resetAqiCacheForTests,
 } from '../server/services/aqiService.js';
 import {
   askClearAirAssistant,
   buildOfflineGuidance,
 } from '../server/services/geminiService.js';
 import {
+  handleAqi,
   handleChat,
   handleHealth,
 } from '../server/apiHandlers.js';
@@ -200,5 +203,116 @@ test('askClearAirAssistant retries across fallback Gemini models on 503 high-dem
     else process.env.GEMINI_MODEL = prevModel;
     if (prevFallbacks === undefined) delete process.env.GEMINI_FALLBACK_MODELS;
     else process.env.GEMINI_FALLBACK_MODELS = prevFallbacks;
+  }
+});
+
+test('parseRetryAfterSeconds handles numeric seconds and HTTP-date headers', () => {
+  assert.equal(parseRetryAfterSeconds('45'), 45);
+  assert.equal(parseRetryAfterSeconds('0'), 1);
+  const futureDate = new Date(Date.now() + 90_000).toUTCString();
+  const parsed = parseRetryAfterSeconds(futureDate);
+  assert.ok(parsed >= 88 && parsed <= 91);
+  assert.equal(parseRetryAfterSeconds(null), null);
+});
+
+test('getLiveAqi caches responses, deduplicates concurrent calls, and respects 429 Retry-After without retrying', async () => {
+  resetAqiCacheForTests();
+  const originalFetch = globalThis.fetch;
+  let geocodeCalls = 0;
+  let aqCalls = 0;
+
+  globalThis.fetch = async (url) => {
+    const s = String(url);
+    if (s.includes('geocoding-api.open-meteo.com')) {
+      geocodeCalls += 1;
+      return new Response(
+        JSON.stringify({
+          results: [
+            {
+              name: 'Nashik',
+              admin1: 'Maharashtra',
+              country: 'India',
+              latitude: 20.0,
+              longitude: 73.78,
+              timezone: 'Asia/Kolkata',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    aqCalls += 1;
+    return new Response(
+      JSON.stringify({
+        latitude: 20.0,
+        longitude: 73.78,
+        timezone: 'Asia/Kolkata',
+        current: {
+          time: '2026-11-29T22:00',
+          us_aqi: 92,
+          european_aqi: 48,
+          pm2_5: 31.2,
+          pm10: 44.0,
+          nitrogen_dioxide: 15.0,
+          ozone: 70.0,
+        },
+        current_units: { pm2_5: 'μg/m³' },
+        hourly: {
+          time: ['2026-11-29T22:00', '2026-11-29T23:00'],
+          us_aqi: [92, 80],
+          pm2_5: [31.2, 26.0],
+        },
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  };
+
+  try {
+    // Concurrent calls should deduplicate into 1 geocode + 1 AQI fetch
+    const [first, second] = await Promise.all([
+      getLiveAqi({ city: 'Nashik' }),
+      getLiveAqi({ city: 'Nashik' }),
+    ]);
+    assert.equal(geocodeCalls, 1);
+    assert.equal(aqCalls, 1);
+    assert.equal(first.cache.status, 'live');
+    assert.equal(first.cache.hit, false);
+    assert.equal(second.current.usAqi, 92);
+
+    // Subsequent call within 10-minute cache window must be served from cache
+    const third = await getLiveAqi({ city: 'Nashik' });
+    assert.equal(geocodeCalls, 1);
+    assert.equal(aqCalls, 1);
+    assert.equal(third.cache.status, 'cached');
+    assert.equal(third.cache.hit, true);
+    assert.equal(third.cache.stale, false);
+
+    // Now test 429 Retry-After enforcement with uncached city
+    let rateLimitCalls = 0;
+    globalThis.fetch = async () => {
+      rateLimitCalls += 1;
+      return new Response('Too Many Requests', {
+        status: 429,
+        headers: { 'Retry-After': '75' },
+      });
+    };
+
+    const res429 = createMockRes();
+    await handleAqi({ url: '/api/aqi?city=Pune' }, res429);
+    assert.equal(res429.statusCode, 429);
+    assert.equal(res429.headers['retry-after'], '75');
+    const body429 = JSON.parse(res429.body);
+    assert.equal(body429.code, 'UPSTREAM_RATE_LIMITED');
+    assert.equal(body429.retryAfterSeconds, 75);
+    assert.equal(rateLimitCalls, 1);
+
+    // Calling again during cooldown must NOT hit upstream fetch
+    const resCooldown = createMockRes();
+    await handleAqi({ url: '/api/aqi?city=Mumbai' }, resCooldown);
+    assert.equal(resCooldown.statusCode, 429);
+    assert.equal(rateLimitCalls, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+    resetAqiCacheForTests();
   }
 });

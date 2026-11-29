@@ -162,6 +162,11 @@ button {
   color: var(--good-ink);
 }
 
+.mode-pill.is-cached {
+  background: #e8f0f6;
+  color: #265475;
+}
+
 .mode-pill.is-manual {
   background: var(--mod-bg);
   color: var(--mod-ink);
@@ -582,6 +587,33 @@ button {
 
 .aqi-overview-card.is-refreshing {
   opacity: 0.72;
+}
+
+.stale-cache-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  margin-bottom: 16px;
+  border-radius: 10px;
+  background: var(--mod-bg);
+  border: 1px solid #e7cd92;
+  color: var(--mod-ink);
+  font-size: 12.5px;
+}
+
+.stale-cache-banner span {
+  flex: 1 1 240px;
+}
+
+.cache-chip {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #eef3f7;
+  color: #2e5673;
+  font-weight: 600;
+  font-size: 11px;
 }
 
 .aqi-main-grid {

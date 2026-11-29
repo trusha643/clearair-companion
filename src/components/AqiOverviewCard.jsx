@@ -2,6 +2,7 @@ import React from 'react';
 import {
   Activity,
   Clock,
+  Database,
   ExternalLink,
   ShieldAlert,
   SlidersHorizontal,
@@ -27,12 +28,23 @@ function formatObservedTime(localIso, timezone) {
   return `${match[1]} · ${match[2]}${timezone ? ` (${timezone})` : ''}`;
 }
 
+function formatCacheAge(ageSeconds) {
+  if (typeof ageSeconds !== 'number' || ageSeconds < 60) {
+    return `${Math.max(0, ageSeconds || 0)}s ago`;
+  }
+  const mins = Math.floor(ageSeconds / 60);
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  return `${hrs}h ${mins % 60}m ago`;
+}
+
 export default function AqiOverviewCard({
   dataMode,
   aqiData,
   loading,
   manualAqi,
   onEnableLive,
+  onSwitchManual,
 }) {
   if (loading && !aqiData) {
     return (
@@ -88,10 +100,25 @@ export default function AqiOverviewCard({
     );
   }
 
-  const { location, current, source, fetchedAt, windows } = aqiData;
+  const { location, current, source, fetchedAt, windows, cache } = aqiData;
   const locationDisplay = [location.name, location.admin1, location.country]
     .filter(Boolean)
     .join(', ');
+
+  const isCached = Boolean(cache?.hit);
+  const isStale = Boolean(cache?.stale);
+
+  const scaleBadge = isStale
+    ? 'US AQI (STALE CACHE)'
+    : isCached
+      ? 'US AQI (CACHED)'
+      : 'US AQI (LIVE)';
+
+  const readingEyebrow = isStale
+    ? `STALE CACHED READING · ${formatCacheAge(cache.ageSeconds)}`
+    : isCached
+      ? `CACHED SERVER READING · ${formatCacheAge(cache.ageSeconds)}`
+      : 'LIVE ATMOSPHERIC READING';
 
   const pollutants = [
     { label: 'PM2.5', value: current.pm25, unit: current.units?.pm25 || 'μg/m³' },
@@ -103,11 +130,27 @@ export default function AqiOverviewCard({
   return (
     <section
       className={`aqi-overview-card band-${current.severityBand} ${loading ? 'is-refreshing' : ''}`}
-      aria-label="Live air quality overview"
+      aria-label="Air quality overview"
     >
+      {isStale && (
+        <div className="stale-cache-banner" role="status">
+          <Database size={15} aria-hidden="true" />
+          <span>
+            Showing a previously fetched reading from <strong>{formatCacheAge(cache.ageSeconds)}</strong>{' '}
+            because Open-Meteo is temporarily rate-limiting requests
+            {cache.retryAfterSeconds ? ` (retry after ~${cache.retryAfterSeconds}s)` : ''}.
+          </span>
+          {onSwitchManual && (
+            <button type="button" className="btn-mini ghost" onClick={onSwitchManual}>
+              Switch to Manual Mode
+            </button>
+          )}
+        </div>
+      )}
+
       <div className="aqi-main-grid">
         <div className={`aqi-score-panel band-${current.severityBand}`}>
-          <span className="aqi-scale-label">US AQI (LIVE)</span>
+          <span className="aqi-scale-label">{scaleBadge}</span>
           <div className="aqi-number">{current.usAqi}</div>
           <div className="aqi-epa-pill">{current.epaLabel}</div>
           {typeof current.europeanAqi === 'number' && (
@@ -119,7 +162,8 @@ export default function AqiOverviewCard({
           <div className="aqi-location-head">
             <div>
               <span className="eyebrow">
-                <Activity size={13} aria-hidden="true" /> LIVE ATMOSPHERIC READING
+                {isCached ? <Database size={13} aria-hidden="true" /> : <Activity size={13} aria-hidden="true" />}{' '}
+                {readingEyebrow}
               </span>
               <h2>{locationDisplay}</h2>
             </div>
@@ -155,8 +199,15 @@ export default function AqiOverviewCard({
               Observed: <strong>{formatObservedTime(current.observedAt, location.timezone)}</strong>
             </span>
             <span className="meta-item">
-              Fetched: <strong>{formatTimestamp(fetchedAt)}</strong>
+              {isCached ? 'Originally fetched:' : 'Fetched:'}{' '}
+              <strong>{formatTimestamp(fetchedAt)}</strong>
             </span>
+            {isCached && (
+              <span className="meta-item cache-chip">
+                <Database size={12} aria-hidden="true" />
+                {isStale ? 'Stale fallback' : `Cached (${Math.round((cache.ttlSeconds || 600) / 60)}m TTL)`}
+              </span>
+            )}
             <a
               className="meta-source-link"
               href={source.url}
@@ -171,4 +222,3 @@ export default function AqiOverviewCard({
     </section>
   );
 }
-

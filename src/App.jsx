@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, Leaf, ShieldCheck, Sparkles, Wind } from 'lucide-react';
 import Header from './components/Header';
 import LocationBar from './components/LocationBar';
@@ -32,7 +32,12 @@ export default function App() {
   const [aqiLoading, setAqiLoading] = useState(true);
   const [geoLoading, setGeoLoading] = useState(false);
   const [aqiError, setAqiError] = useState('');
+  const [retryAfterUntilMs, setRetryAfterUntilMs] = useState(0);
+  const [retryCountdown, setRetryCountdown] = useState(0);
   const [suggestions, setSuggestions] = useState([]);
+
+  // Prevents firing autocomplete geocoding on initial mount or programmatic updates
+  const userTypingRef = useRef(false);
 
   const [profile, setProfile] = useState(() => readStored('clearair:profile', 'family'));
   const [sensitivity, setSensitivity] = useState(() =>
@@ -55,6 +60,24 @@ export default function App() {
     }
   }, [cityInput, manualAqi, profile, sensitivity, doneIds, indoorDone]);
 
+  // Countdown timer when upstream returned 429 Retry-After
+  useEffect(() => {
+    if (!retryAfterUntilMs || retryAfterUntilMs <= Date.now()) {
+      setRetryCountdown(0);
+      return undefined;
+    }
+    const update = () => {
+      const left = Math.max(0, Math.ceil((retryAfterUntilMs - Date.now()) / 1000));
+      setRetryCountdown(left);
+      if (left <= 0) {
+        setRetryAfterUntilMs(0);
+      }
+    };
+    update();
+    const timer = setInterval(update, 1000);
+    return () => clearInterval(timer);
+  }, [retryAfterUntilMs]);
+
   const loadLiveAqi = useCallback(async (queryObj) => {
     setAqiLoading(true);
     setAqiError('');
@@ -71,9 +94,18 @@ export default function App() {
       const res = await fetch(`/api/aqi?${params.toString()}`);
       const payload = await res.json();
       if (!res.ok || payload.status === 'error') {
+        const retrySecs =
+          Number(payload.retryAfterSeconds) ||
+          Number(res.headers.get('Retry-After')) ||
+          0;
+        if (res.status === 429 && retrySecs > 0) {
+          setRetryAfterUntilMs(Date.now() + retrySecs * 1000);
+        }
         throw new Error(payload.error || 'Unable to fetch live air quality data.');
       }
 
+      userTypingRef.current = false;
+      setRetryAfterUntilMs(0);
       setAqiData(payload);
       setDataMode('live');
       if (payload.location?.name) {
@@ -91,10 +123,13 @@ export default function App() {
     loadLiveAqi(activeQuery);
   }, [activeQuery, loadLiveAqi]);
 
-  // Debounced city suggestions
+  // Debounced city suggestions — only runs when the user actively edits the input
   useEffect(() => {
+    if (!userTypingRef.current) {
+      return undefined;
+    }
     const trimmed = cityInput.trim();
-    if (trimmed.length < 2 || aqiData?.location?.name === trimmed) {
+    if (trimmed.length < 3 || retryCountdown > 0) {
       setSuggestions([]);
       return undefined;
     }
@@ -113,17 +148,23 @@ export default function App() {
       } catch {
         // Ignore aborted or background suggestion errors
       }
-    }, 280);
+    }, 420);
 
     return () => {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [cityInput, aqiData?.location?.name]);
+  }, [cityInput, retryCountdown]);
+
+  const handleCityInputChange = (val) => {
+    userTypingRef.current = true;
+    setCityInput(val);
+  };
 
   const handleSearchCity = (targetCity) => {
     const clean = (targetCity || '').trim();
     if (!clean) return;
+    userTypingRef.current = false;
     setSuggestions([]);
     setCityInput(clean);
     setDataMode('live');
@@ -131,6 +172,8 @@ export default function App() {
   };
 
   const handleSelectSuggestion = (loc) => {
+    userTypingRef.current = false;
+    setSuggestions([]);
     setCityInput(loc.name);
     setDataMode('live');
     setActiveQuery({
@@ -150,6 +193,7 @@ export default function App() {
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         setGeoLoading(false);
+        userTypingRef.current = false;
         setDataMode('live');
         setActiveQuery({
           lat: Number(pos.coords.latitude.toFixed(4)),
@@ -182,6 +226,7 @@ export default function App() {
   const handleSelectManualAqi = (tier) => {
     setManualAqi(tier);
     setDataMode('manual');
+    setAqiError('');
     setDoneIds([]);
   };
 
@@ -220,6 +265,7 @@ export default function App() {
         activeSection={activeSection}
         onNavigate={handleNavigate}
         dataMode={dataMode}
+        cacheStatus={aqiData?.cache?.status}
       />
 
       <main>
@@ -275,7 +321,7 @@ export default function App() {
 
         <LocationBar
           cityInput={cityInput}
-          onCityInputChange={setCityInput}
+          onCityInputChange={handleCityInputChange}
           onSearchCity={handleSearchCity}
           onUseMyLocation={handleUseMyLocation}
           onRefresh={() => loadLiveAqi(activeQuery)}
@@ -284,6 +330,7 @@ export default function App() {
           loading={aqiLoading}
           geoLoading={geoLoading}
           error={aqiError}
+          retryCountdown={retryCountdown}
           suggestions={suggestions}
           onSelectSuggestion={handleSelectSuggestion}
           onClearSuggestions={() => setSuggestions([])}
@@ -297,6 +344,10 @@ export default function App() {
           onEnableLive={() => {
             setDataMode('live');
             loadLiveAqi(activeQuery);
+          }}
+          onSwitchManual={() => {
+            setDataMode('manual');
+            setAqiError('');
           }}
         />
 
@@ -368,4 +419,3 @@ export default function App() {
     </div>
   );
 }
-
